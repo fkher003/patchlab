@@ -1,30 +1,36 @@
-# CASE-001 — tái hiện lỗi công khai thật
+# Case Study 001: Reproducing `paveg/hono-idempotency #89`
 
-| Mục        | Giá trị                                                                                            |
-| ---------- | -------------------------------------------------------------------------------------------------- |
-| Dự án      | paveg/hono-idempotency (MIT, giấy phép đã đối chiếu qua API GitHub và file LICENSE)                |
-| Issue      | https://github.com/paveg/hono-idempotency/issues/89 (đã đóng)                                      |
-| Commit sửa | 28e0f9e4c36426c1e0d3ca6c5600ac6d65bbca02 (PR #98); parent dc5c675ed3498894c795ce7d80ba5fde090ec610 |
-| Mã dùng    | vendor/hono-idempotency (nguyên bản, NOTICE.md)                                                    |
-| Phạm vi    | Chỉ memoryStore trong bộ nhớ, tuần tự. Không dùng framework Hono.                                  |
+| Field            | Value                                                                            |
+| ---------------- | -------------------------------------------------------------------------------- |
+| Upstream project | `paveg/hono-idempotency` (MIT licensed; verified via upstream `LICENSE`)         |
+| Issue            | https://github.com/paveg/hono-idempotency/issues/89 (closed)                     |
+| Fix commit       | `28e0f9e4c36426c1e0d3ca6c5600ac6d65bbca02` (PR #98)                              |
+| Parent commit    | `dc5c675ed3498894c795ce7d80ba5fde090ec610`                                       |
+| Vendored source  | `vendor/hono-idempotency/` (verbatim upstream files + `LICENSE` and `NOTICE.md`) |
+| Scope            | In-memory `memoryStore` only, executed sequentially (no Hono HTTP framework)     |
 
-## Lỗi
+## Bug Summary
 
-`memoryStore({ maxSize })` khi đầy xóa bản ghi cũ nhất kể cả bản ghi đang "processing". Khóa bị xóa có thể được lock lại (trả true) hoặc get() trả undefined, nên cùng một yêu cầu có thể chạy hai lần.
+When `memoryStore({ maxSize })` exceeds its capacity, the parent implementation evicts the oldest entry from the map regardless of its status—even if that entry is still `processing`. Once evicted, a subsequent `get(key)` returns `undefined` or a duplicate `lock(key)` returns `true`, allowing a concurrent/duplicate request to bypass the active idempotency lock.
 
-## Tái hiện bằng PatchLab
+## Reproducing with PatchLab
 
-```powershell
-npm.cmd run check-store -- examples/hono-parent.mjs   # exit 1: FAIL, chuỗi 30 -> 4 thao tác
-npm.cmd run check-store -- examples/hono-fixed.mjs    # exit 0: PASS (100 chuỗi, không phải chứng minh)
+```bash
+npm run check-store -- examples/hono-parent.mjs   # exit 1: FAIL, shrunk from 30 -> 4 operations
+npm run check-store -- examples/hono-fixed.mjs    # exit 0: PASS across 100 sequences
 ```
 
-Test: test/lockstore.test.ts chạy đúng chuỗi trong issue (maxSize 1: lock k1, lock k2, lock k1 → processing-key-relocked) trên mã parent, và xác nhận bản đã sửa qua.
+Or run the complete end-to-end flow (detect, shrink, replay parent/fixed, and run the exported regression test):
 
-## Quy tắc kiểm chứng và giới hạn
+```bash
+npm run showcase
+```
 
-Quy tắc lấy từ chính chú thích của upstream (lock trả false nếu khóa đã tồn tại): khóa đã lock và chưa complete/delete phải còn thấy được và không lock lại được. Checker không khẳng định gì về khóa đã hoàn tất, vì việc xóa chúng khi đầy là hợp lệ. Giới hạn: không kiểm TTL, đồng thời, hay các store khác của upstream; PASS chỉ nói trong 100 chuỗi × 30 thao tác với maxSize 2. Mình không phải tác giả upstream và chưa gửi gì cho họ.
+`test/lockstore.test.ts` also directly verifies the minimal sequence from issue #89 (`maxSize = 1`: `lock k1`, `lock k2`, `lock k1` → `processing-key-relocked`) on the parent code and confirms the fixed version passes.
 
-## Đối chiếu lại ngày 20/11/2026
+## Checked Invariants & Limitations
 
-Codex đã đọc issue #89 qua GitHub API và lấy raw memory.ts từ hai SHA ghi trên. Nội dung hai file vendor khớp raw upstream sau chuẩn hóa CRLF/LF và newline cuối file. Vendor không bị sửa trong phiên này. Luồng npm run showcase nay tạo report/replay/regression trên ca này.
+- **Invariant:** Based on the upstream store contract (`lock` returns `false` if a key already exists), any key locked and not yet completed or deleted must remain visible to `get()` and must not be re-lockable.
+- **Completed keys:** The checker intentionally places no retention requirement on `completed` keys, since evicting completed entries under `maxSize` pressure is valid.
+- **Limitations:** TTL expiration, real concurrency races, and other upstream store backends are not tested. A `PASS` result covers 100 generated sequences × 30 operations at `maxSize = 2` and is not a formal proof of correctness.
+- **Attribution:** PatchLab reproduces this previously disclosed public bug for validation purposes and is not affiliated with the upstream project.

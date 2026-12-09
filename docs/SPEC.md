@@ -1,41 +1,77 @@
-# Đặc tả hoàn tiền phiên bản 0.1
+# Specification & Contracts
 
-Đây là bài toán mô phỏng để học kiểm chứng, không phải dịch vụ thanh toán thật.
+## 1. Refund Service Specification
 
-- Một phiên kiểm tra có đúng một đơn hàng. Số tiền đã thu là số nguyên an toàn không âm, đơn vị đồng.
-- Yêu cầu gồm `id` (chuỗi không rỗng sau khi trim) và `amount` (số nguyên an toàn lớn hơn 0). ID được so sánh nguyên văn, không tự trim hoặc đổi hoa thường.
-- Dữ liệu không hợp lệ trả `invalid`, không thay đổi trạng thái.
-- ID đã thành công và cùng số tiền: trả `accepted`, không hoàn thêm, kể cả khi số dư đã hết.
-- ID đã thành công nhưng số tiền khác: trả `conflict`, không thay đổi trạng thái.
-- ID mới có số tiền lớn hơn số dư: trả `exceeds-balance`, không thay đổi trạng thái.
-- ID mới hợp lệ và đủ số dư: tăng tổng hoàn đúng số tiền và ghi nhận ID thành công.
-- Chỉ lưu ID thành công. Một yêu cầu từng bị từ chối không chiếm ID. Đây là lựa chọn của bài tập, không phải quy tắc chung cho mọi API.
-- Các thao tác chạy tuần tự trong một tiến trình. Chưa có database, request đồng thời, crash, timeout hoặc lưu trữ bền vững.
+This specification models a single-order refund service for stateful logic checking (not a production payment processor):
 
-## Các tính chất đang kiểm tra
+- Each check session models one paid order. `paid` is a non-negative safe integer (minor currency units).
+- Each request contains `id` (a string that is non-empty after `.trim()`) and `amount` (a positive safe integer). IDs are compared verbatim without trimming or case folding.
+- Invalid inputs return `invalid` and must not mutate state.
+- A previously accepted `id` retried with the **same** `amount` returns `accepted` without increasing the refunded total, even when the remaining balance is `0`.
+- A previously accepted `id` retried with a **different** `amount` returns `conflict` and must not mutate state.
+- A new `id` whose `amount` exceeds the remaining balance returns `exceeds-balance` and must not mutate state.
+- A new valid `id` within the remaining balance increases the refunded total by `amount` and records `id` as accepted.
+- Only accepted IDs are stored; rejected requests do not occupy an ID slot.
+- All operations run sequentially in a single in-memory process (no database, concurrency, crash recovery, or TTL).
 
-Tổng hoàn nằm trong [0, tiền đã thu]; từ chối không thay đổi tổng hoàn; lần thành công mới tăng đúng số tiền; retry thành công không tăng tiền; ID thành công không được đổi số tiền.
+### Checked Properties & Reference Model
 
-Checker hiện so sánh status và tổng hoàn với src/model.ts, nên bắt được service luôn từ chối yêu cầu hợp lệ (PL-101). Model và checker vẫn có thể hiểu sai đặc tả hoặc bỏ sót đầu vào; giữ test ví dụ độc lập và không coi PASS là chứng minh đúng hoàn toàn.
+- Refunded total always remains within `[0, paid]`.
+- Rejected requests never change the refunded total.
+- New accepted requests increase the total by exactly `amount`; accepted retries leave the total unchanged.
+- Both the returned `status` and `total()` are compared against `src/model.ts` on every step, catching defective implementations such as always-reject services.
 
-## Adapter cho module bên ngoài (PL-102)
+## 2. External Refund Adapter Contract
 
-`npm run check-module -- đường/dẫn/module.mjs [seed]` nạp một ES module có `export function create(paid)` trả về dịch vụ mới ở mỗi lần gọi: `{ refund({id, amount}) -> {status}, total() -> number }`, đồng bộ, tuần tự. `status` phải thuộc accepted, invalid, conflict, exceeds-balance. Checker xử lý module ném lỗi (service-threw) hoặc trả sai hình dạng (contract-violation) như một lỗi kiểm chứng, không làm crash. Exit: 0 không thấy lỗi trong 100 chuỗi, 1 có lỗi (in chuỗi đã rút gọn), 2 module/tham số sai.
+`npm run check-module -- <path/to/adapter.mjs> [seed]` loads an ES module exporting:
 
-Giới hạn: nạp module là chạy mã của nó với quyền của bạn; chỉ dùng mã tin cậy. Khi tìm lỗi, xuất report schema 3 và regression test (PL-107). Chưa hỗ trợ async/đồng thời.
+```ts
+export function create(paid: number): {
+  refund(req: { id: string; amount: number }): {
+    status: 'accepted' | 'invalid' | 'conflict' | 'exceeds-balance';
+  };
+  total(): number;
+};
+```
 
-## Report (PL-103)
+- Each call to `create(paid)` must return a fresh, isolated service instance.
+- Exceptions thrown during `refund()`/`total()` are classified as `service-threw`, and malformed return values (non-object results, invalid statuses, or non-safe-integer totals) are classified as `contract-violation`.
+- Invalid module shapes (missing `create` or malformed instance returned by `create()`) exit with code `2`.
+- **Exit codes:** `0` = no violation across 100 generated sequences; `1` = violation detected (minimized sequence printed and schema v3 report exported); `2` = invalid arguments or broken adapter contract.
+- **Trust boundary:** Adapters execute with the current user's Node.js permissions (trusted code only; no sandbox or per-operation timeout).
 
-Mỗi lần `check` tìm thấy lỗi ghi `reports/<run>/failure.json` và `repro.test.ts`; `<run>` = thời gian UTC + variant + seed + 6 ký tự hex ngẫu nhiên, nên không ghi đè lần trước. `failure.json` có `schema: 2`, `provenance: { tool, version, runId, createdAt, source }`, cùng seed, paid, chuỗi đã rút gọn và failure. `replay` nhận schema 1 (cũ, không provenance) và 2; thiếu hoặc khác schema thì exit 2. `check-module`/`check-store` dùng report schema 3, mô tả ở phần tiếp theo.
+## 3. External Lock-Store Adapter Contract
 
-## Contract kho khóa (PL-104)
+`npm run check-store -- <path/to/adapter.mjs> [seed]` loads an ES module exporting:
 
-`npm run check-store -- file.mjs [seed]` nạp ES module có `export function create({ maxSize })` trả về store bất đồng bộ { get, lock, complete, delete }. Quy tắc và giới hạn: docs/CASE-001.md. Exit 0 / 1 (in chuỗi rút gọn) / 2 như check-module. Xuất report schema 3 khi có vi phạm.
+```ts
+export function create(options: { maxSize: number }): {
+  get(key: string): Promise<unknown>;
+  lock(key: string): Promise<boolean>;
+  complete(key: string): Promise<void>;
+  delete(key: string): Promise<void>;
+};
+```
 
-## External report schema 3 (PL-107)
+- Rules and real-world case details are documented in [CASE-001.md](CASE-001.md).
+- Exit codes follow the same `0` / `1` / `2` convention and export schema v3 reports on failure.
 
-check-module và check-store xuất failure.json, repro.test.ts và report.html vào thư mục riêng được tạo bằng mkdtemp. Report chứa contract, config (paid/maxSize), seed, operations đã rút gọn, originalLength, failure và provenance (tool/version/time/runId, tên adapter và SHA-256). Hash chỉ bao phủ file adapter đầu vào, không bao phủ dependency nhập vào.
+## 4. Report Formats & Replay
 
-replay-external yêu cầu report và đường dẫn adapter tin cậy do người dùng chọn rõ. Validate dữ liệu và hash trước import. Khác hash mặc định exit 2; --allow-changed là lựa chọn rõ ràng để thử bản sửa. Report không tự chọn mã để chạy. Regression test yêu cầu PATCHLAB_ADAPTER; PATCHLAB_ALLOW_CHANGED=1 cho phép bản sửa khác hash. Report HTML tĩnh, escape dữ liệu, không script. Report cũ schema 1/2 vẫn dùng lệnh replay cho builtin.
+### Built-in Reports (Schema v1 / v2)
 
-Benchmark --timing thêm thời gian check và shrink; generator không tính trong check, thời gian includes model/service creation, không warmup. Counts giữ xác định; timing thay đổi theo môi trường.
+- `check:buggy` writes `reports/<run>/failure.json` (`schema: 2`) and `repro.test.ts` into a unique timestamped + random hex directory.
+- `replay` accepts schema v1 (legacy) and v2, and rejects unknown schemas or empty request sequences with exit code `2`.
+
+### External Reports (Schema v3)
+
+- `check-module` and `check-store` write `failure.json` (`schema: 3`), `report.html`, and `repro.test.ts` into a unique directory created via `mkdtemp`.
+- Schema v3 records `contract`, `config` (`paid` or `maxSize`), `seed`, minimized `operations`, `originalLength`, `failure`, and `provenance` (tool version, timestamp, `runId`, adapter basename, and entry-file SHA-256 hash).
+- `replay-external <report> <adapter> [--allow-changed]` validates the report and compares the adapter's entry-file SHA-256 hash _before_ calling `import()`. Hash mismatches exit with code `2` unless `--allow-changed` is explicitly set.
+- Exported `repro.test.ts` requires `PATCHLAB_ADAPTER` (and `PATCHLAB_ALLOW_CHANGED=1` when intentionally testing a modified/fixed implementation).
+- Static HTML reports escape all dynamic values and contain no scripts.
+
+### Benchmark Timing (`--timing`)
+
+- `benchmark [n] --timing` adds `Check ms` and `Shrink ms` columns along with Node.js/OS environment details.
+- Check timing includes service/model creation and checking (excluding sequence generation, with no warmup). Failure counts remain deterministic regardless of timing.

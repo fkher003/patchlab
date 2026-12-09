@@ -1,16 +1,13 @@
-## Vấn đề và kết quả
+## Summary
 
-Backlog ID: PL-\_\_\_
-Mô tả hành vi trước/sau và lý do thay đổi.
+Describe the behavioral change and motivation.
 
-## Kiểm chứng
+## Verification
 
-- [ ] Acceptance criteria của ticket đã đạt
-- [ ] npm run verify chạy qua
-- [ ] Có test cho thay đổi hành vi, hoặc giải thích vì sao không cần
-- [ ] Đã đọc diff và hiểu code AI hỗ trợ tạo
-- [ ] Tài liệu và giới hạn phản ánh đúng implementation
+- [ ] `npm run verify` passes (typecheck, Prettier, full test suite)
+- [ ] Automated tests added or updated for behavioral changes
+- [ ] Documentation and stated limitations match the implementation
 
-## Rủi ro và giới hạn
+## Risks & Limitations
 
-Nêu điều chưa được kiểm chứng; tránh ghi PASS như một chứng minh đúng hoàn toàn.
+Note any edge cases or scope boundaries not covered by this change.

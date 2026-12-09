@@ -1,25 +1,21 @@
 ---
-name: Công việc phát triển
-about: Một thay đổi có thể kiểm chứng độc lập
+name: Development Task
+about: An independently verifiable change
 title: '[PL-XXX] '
 ---
 
-## Vấn đề
+## Problem
 
-Ai gặp vấn đề gì? Bằng chứng hoặc ví dụ tái hiện?
+What issue or gap is being addressed? Include a minimal reproduction or evidence if applicable.
 
-## Phạm vi
+## Scope
 
-Làm gì và những gì được để lại cho ticket khác?
+What is included in this change, and what is explicitly deferred?
 
-## Acceptance criteria
+## Acceptance Criteria
 
-- [ ] Hành vi quan sát được, có thể kiểm tra
+- [ ] Observable, testable behavior verified by automated tests
 
-## Cách kiểm chứng
+## Verification
 
-Lệnh, test, dữ liệu đầu vào và kết quả mong đợi.
-
-## Phụ thuộc và bài học
-
-Ticket cần hoàn thành trước; điều người phát triển cần giải thích được.
+Commands, test cases, inputs, and expected outputs.
